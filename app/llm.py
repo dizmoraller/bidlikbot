@@ -12,6 +12,7 @@ BLOCKED_RESPONSE_PATTERNS = [
     "content_filter",
     "safety policy",
     "I apologize for any inconvenience",
+    "The request was rejected because it was considered high risk"
 ]
 
 INSULT_PROMPTS = {
@@ -54,7 +55,7 @@ INSULT_PROMPTS = {
         "История чата:\n{history}\n"
         "Текущая дата: {current_date} (ЕКБ)\n"
         "Пользователь {user_name} написал: {user_message}\n"
-        "Важно: пиши одно-два коротких предложения в одном абзаце, без лишнего текста. "
+        "Важно: отвечай одним коротким предложением, без лишнего текста. "
     ),
 }
 
