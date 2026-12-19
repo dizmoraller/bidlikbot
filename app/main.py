@@ -21,6 +21,7 @@ def main():
     llm = LLM(
         llm_configs=settings.llm_configs,
         image_config=settings.llm_image_config,
+        video_config=settings.llm_video_config,
         tokens_username=settings.llm_tokens_username,
         tokens_password=settings.llm_tokens_password,
     )

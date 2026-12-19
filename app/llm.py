@@ -76,7 +76,12 @@ APRIL_FOOLS_PROMPT = (
 )
 
 DESCRIBE_IMAGE_PROMPT = (
-    "Опиши кратко в одном-двух предложениях что изображено на картинке. "
+    "Опиши кратко что изображено на картинке. "
+    "Пиши по-русски, без лишних слов, только суть. Если на картинке есть текст - передай его целиком."
+)
+
+DESCRIBE_VIDEO_PROMPT = (
+    "Опиши кратко что происходит на видео. "
     "Пиши по-русски, без лишних слов, только суть. "
 )
 
@@ -88,6 +93,7 @@ class LLMClient:
     model: str
     supports_images: bool
     client: OpenAI
+    supports_videos: bool = False
 
     def is_blocked_response(self, content: Optional[str]) -> bool:
         if not content:
@@ -100,6 +106,7 @@ class LLM:
         self,
         llm_configs: list,
         image_config=None,
+        video_config=None,
         tokens_api_key: str = "",
         tokens_username: str = "",
         tokens_password: str = "",
@@ -111,6 +118,7 @@ class LLM:
                 api_key=config.api_key,
                 model=config.model,
                 supports_images=config.supports_images,
+                supports_videos=getattr(config, "supports_videos", False),
                 client=OpenAI(base_url=config.base_url, api_key=config.api_key),
             ))
 
@@ -125,10 +133,25 @@ class LLM:
                 client=OpenAI(base_url=image_config.base_url, api_key=image_config.api_key),
             )
 
+        self._video_client: Optional[LLMClient] = None
+        if video_config:
+            self._video_client = LLMClient(
+                base_url=video_config.base_url,
+                api_key=video_config.api_key,
+                model=video_config.model,
+                supports_images=False,
+                supports_videos=True,
+                client=OpenAI(base_url=video_config.base_url, api_key=video_config.api_key),
+            )
+
         self._base_url = llm_configs[0].base_url if llm_configs else ""
         self._tokens_api_key = tokens_api_key
         self._tokens_username = tokens_username
         self._tokens_password = tokens_password
+
+    @property
+    def supports_videos(self) -> bool:
+        return bool(self._video_client or any(c.supports_videos for c in self._clients))
 
     def generate_insult(
         self,
@@ -138,6 +161,8 @@ class LLM:
         history: List[str],
         image_base64: Optional[str] = None,
         image_mime: str = "image/jpeg",
+        video_base64: Optional[str] = None,
+        video_mime: str = "video/mp4",
     ) -> Optional[str]:
         prompt_template = self._get_prompt_template(insult_level)
         if not prompt_template:
@@ -166,6 +191,17 @@ class LLM:
                             "type": "image_url",
                             "image_url": {
                                 "url": f"data:{image_mime};base64,{image_base64}",
+                            },
+                        },
+                    ]
+                elif video_base64 and llm_client.supports_videos:
+                    user_content = [
+                        {"type": "text", "text": prompt},
+                        {
+                            "type": "video_url",
+                            "video_url": {
+                                "url": f"data:{video_mime};base64,{video_base64}",
+                                "detail": "auto",
                             },
                         },
                     ]
@@ -204,11 +240,9 @@ class LLM:
         clients_to_try: List[LLMClient] = []
         if self._image_client:
             clients_to_try.append(self._image_client)
-        else:
-            for c in self._clients:
-                if c.supports_images:
-                    clients_to_try.append(c)
-                    break
+        for c in self._clients:
+            if c.supports_images:
+                clients_to_try.append(c)
 
         for i, llm_client in enumerate(clients_to_try):
             try:
@@ -240,6 +274,50 @@ class LLM:
                     return desc
             except Exception as exc:
                 print(f"  describe_image: ❌ {llm_client.model} error - {exc}")
+                continue
+        return None
+
+    def describe_video(
+        self, video_base64: str, video_mime: str = "video/mp4"
+    ) -> Optional[str]:
+        clients_to_try: List[LLMClient] = []
+        if self._video_client:
+            clients_to_try.append(self._video_client)
+        for c in self._clients:
+            if c.supports_videos:
+                clients_to_try.append(c)
+
+        for llm_client in clients_to_try:
+            try:
+                print(f"  describe_video: trying {llm_client.model}...")
+                response = llm_client.client.chat.completions.create(
+                    model=llm_client.model,
+                    messages=[
+                        {
+                            "role": "user",
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": DESCRIBE_VIDEO_PROMPT,
+                                },
+                                {
+                                    "type": "video_url",
+                                    "video_url": {
+                                        "url": f"data:{video_mime};base64,{video_base64}",
+                                        "detail": "auto",
+                                    },
+                                },
+                            ],
+                        }
+                    ],
+                )
+                content = response.choices[0].message.content
+                if content:
+                    desc = content.strip().rstrip(".")
+                    print(f"  describe_video: ✅ {desc}")
+                    return desc
+            except Exception as exc:
+                print(f"  describe_video: ❌ {llm_client.model} error - {exc}")
                 continue
         return None
 
