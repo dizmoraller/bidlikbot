@@ -59,6 +59,7 @@ def register_handlers(bot: TeleBot, db: Database, llm: LLM, admin_service: Admin
 
         # Download photo early so we can describe it for history and reuse for insult
         image_base64, image_mime = None, "image/jpeg"
+        video_base64, video_mime = None, "video/mp4"
         if message.content_type == "photo":
             image_base64, image_mime = _download_photo_base64(bot, message)
             if image_base64:
@@ -66,6 +67,14 @@ def register_handlers(bot: TeleBot, db: Database, llm: LLM, admin_service: Admin
                 history_content = f"[изображение: {description}]" if description else "[изображение]"
             else:
                 history_content = "[изображение]"
+        elif message.content_type == "video":
+            if llm.supports_videos:
+                video_base64, video_mime = _download_video_base64(bot, message)
+            if video_base64:
+                description = llm.describe_video(video_base64, video_mime)
+                history_content = f"[видео: {description}]" if description else "[видео]"
+            else:
+                history_content = "[видео]"
         else:
             history_content = raw_text.strip() or _describe_non_text_message(message)
         history_queue = chat_history.get(chat_id)
@@ -207,7 +216,7 @@ def register_handlers(bot: TeleBot, db: Database, llm: LLM, admin_service: Admin
             if message.content_type == "photo":
                 prompt = message.caption or "[изображение]"
             elif message.content_type == "video":
-                prompt = "видео"
+                prompt = message.caption or "[видео]"
             else:
                 prompt = text
 
@@ -231,6 +240,7 @@ def register_handlers(bot: TeleBot, db: Database, llm: LLM, admin_service: Admin
                 llm_func=lambda: llm.generate_insult(
                     display_name, prompt, insult_level, history_lines,
                     image_base64=image_base64, image_mime=image_mime,
+                    video_base64=video_base64, video_mime=video_mime,
                 ),
                 min_seconds=2,
             )
@@ -854,6 +864,23 @@ def _download_photo_base64(bot: TeleBot, message) -> Tuple[Optional[str], str]:
     except Exception as exc:
         print(f"Failed to download photo: {exc}")
         return None, "image/jpeg"
+
+def _download_video_base64(bot: TeleBot, message) -> Tuple[Optional[str], str]:
+    """Download video from a Telegram message and return (base64, mime_type)."""
+    try:
+        video = message.video
+        if not video:
+            return None, "video/mp4"
+        if video.file_size and video.file_size > 20 * 1024 * 1024:
+            return None, "video/mp4"
+        file_info = bot.get_file(video.file_id)
+        file_bytes = bot.download_file(file_info.file_path)
+        b64 = base64.b64encode(file_bytes).decode("utf-8")
+        mime = video.mime_type if (video.mime_type and video.mime_type.startswith("video/")) else "video/mp4"
+        return b64, mime
+    except Exception as exc:
+        print(f"Failed to download video: {exc}")
+        return None, "video/mp4"
 
 
 def _build_admin_help_message() -> str:
