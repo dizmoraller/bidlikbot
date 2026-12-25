@@ -1,5 +1,5 @@
 .env
 *.db
 data/
+ansible/inventory.yaml
 __pycache__
-ansible
