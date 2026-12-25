@@ -1,3 +1,5 @@
 .env
 *.db
 data/
+__pycache__
+ansible

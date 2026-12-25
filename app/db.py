@@ -139,10 +139,11 @@ class Database:
         template_map = {}
         for row in rows:
             tpl_chat_id, trigger, response = row
-            if tpl_chat_id == GLOBAL_CHAT_ID and trigger in template_map:
+            trigger_key = trigger.lower()
+            if tpl_chat_id == GLOBAL_CHAT_ID and trigger_key in template_map:
                 continue
-            template_map[trigger] = QuestionTemplate(
-                trigger_text=trigger,
+            template_map[trigger_key] = QuestionTemplate(
+                trigger_text=trigger_key,
                 response_template=response,
                 chat_id=tpl_chat_id,
             )
@@ -153,6 +154,7 @@ class Database:
         return sorted({template.trigger_text for template in templates})
 
     def save_question_template(self, template: QuestionTemplate) -> None:
+        trigger_text = template.trigger_text.lower()
         self._commit_query(
             """
             INSERT INTO question_templates (chat_id, trigger_text, response_template)
@@ -160,15 +162,26 @@ class Database:
             ON CONFLICT (chat_id, trigger_text) DO UPDATE SET
                 response_template = excluded.response_template
             """,
-            (template.chat_id, template.trigger_text, template.response_template),
+            (template.chat_id, trigger_text, template.response_template),
         )
 
     def delete_question_template(self, chat_id: int, trigger_text: str) -> bool:
-        self._commit_query(
-            "DELETE FROM question_templates WHERE chat_id = ? AND trigger_text = ?",
-            (chat_id, trigger_text),
-        )
-        return self._connection.total_changes > 0
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT trigger_text FROM question_templates WHERE chat_id = ?",
+                (chat_id,),
+            ).fetchall()
+            triggers_to_delete = [
+                row[0]
+                for row in rows
+                if row[0].casefold() == trigger_text.casefold()
+            ]
+            self._connection.executemany(
+                "DELETE FROM question_templates WHERE chat_id = ? AND trigger_text = ?",
+                [(chat_id, trigger) for trigger in triggers_to_delete],
+            )
+            self._connection.commit()
+            return bool(triggers_to_delete)
 
     def get_insult_probability(self, chat_id: Optional[int] = None) -> float:
         if chat_id is not None:
