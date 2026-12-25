@@ -21,7 +21,8 @@ from app.texts import (
 from app.utils import (
     generate_seed,
     handle_question_templates,
-    normalize_text,
+    find_normalized_span,
+    normalize_for_matching,
     reply_with_typing,
     when,
     find_question_match,
@@ -49,7 +50,8 @@ def register_handlers(bot: TeleBot, db: Database, llm: LLM, admin_service: Admin
         display_name = _format_display_name(message.from_user)
         chat_id = message.chat.id
         raw_text = (message.text or message.caption or "") or ""
-        text = normalize_text(raw_text.lower())
+        # Only command matching uses lowercase; replies use the original text.
+        text = normalize_for_matching(raw_text)
         db.ensure_user(user_id, username, chat_id)
 
         if admin_service.is_banned(user_id, chat_id):
@@ -132,7 +134,7 @@ def register_handlers(bot: TeleBot, db: Database, llm: LLM, admin_service: Admin
 
         template_scope = None if getattr(message.chat, "type", "") == "private" else chat_id
         question_templates = db.get_question_templates(template_scope)
-        question_match = find_question_match(text, question_templates)
+        question_match = find_question_match(text, question_templates, original_text=raw_text)
 
         scope_for_settings = chat_id if template_scope is not None else None
         insult_probability = db.get_insult_probability(scope_for_settings)
@@ -157,6 +159,7 @@ def register_handlers(bot: TeleBot, db: Database, llm: LLM, admin_service: Admin
             match=question_match,
             phrase_chance=question_phrase_chance,
             reply_func=send_reply,
+            original_text=raw_text,
         )
 
         if not already_replied and "быдлик не тегай меня" in text:
@@ -205,9 +208,7 @@ def register_handlers(bot: TeleBot, db: Database, llm: LLM, admin_service: Admin
             already_replied = True
 
         elif not already_replied and "быдлик " in text and " или " in text:
-            que_s = text.split("быдлик", 1)[1].split(" или ")
-            if not que_s[0].strip():
-                que_s = que_s[1:]
+            que_s = _split_or_choices(raw_text)
             result = random.choice(que_s)
             send_reply(bot, message, result)
             already_replied = True
@@ -218,7 +219,7 @@ def register_handlers(bot: TeleBot, db: Database, llm: LLM, admin_service: Admin
             elif message.content_type == "video":
                 prompt = message.caption or "[видео]"
             else:
-                prompt = text
+                prompt = raw_text
 
             if reply_to_text:
                 prompt = f"{prompt} [в ответ на: \"{reply_to_text}\"]"
@@ -291,14 +292,18 @@ def _handle_admin_commands(
         if is_private_chat and not is_global_admin:
             reply_func(bot, message, "Глобальные шаблоны можно менять только глобальным администраторам")
             return True
-        existing_triggers = db.get_question_triggers(None if target_chat_id == GLOBAL_CHAT_ID else target_chat_id)
-        if trigger_text.lower() in existing_triggers:
+        trigger_key = normalize_for_matching(trigger_text)
+        existing_triggers = {
+            normalize_for_matching(trigger)
+            for trigger in db.get_question_triggers(None if target_chat_id == GLOBAL_CHAT_ID else target_chat_id)
+        }
+        if trigger_key in existing_triggers:
             reply_func(bot, message, "Такой вопрос уже существует")
             return True
 
         db.save_question_template(
             QuestionTemplate(
-                trigger_text=trigger_text.lower(),
+                trigger_text=trigger_key,
                 response_template=template_text,
                 chat_id=target_chat_id,
             )
@@ -323,7 +328,7 @@ def _handle_admin_commands(
             reply_func(bot, message, "Глобальные шаблоны можно менять только глобальным администраторам")
             return True
 
-        deleted = db.delete_question_template(target_chat_id, trigger_text.lower())
+        deleted = db.delete_question_template(target_chat_id, trigger_text)
         if not deleted:
             reply_func(bot, message, "Такого вопроса нет")
             return True
@@ -665,11 +670,31 @@ def _handle_admin_commands(
 
 
 def _extract_payload(raw_text: str, command_prefix: str) -> str:
-    lower_text = raw_text.lower()
-    start_index = lower_text.find(command_prefix)
-    if start_index == -1:
+    span = find_normalized_span(raw_text, command_prefix)
+    if span is None:
         return ""
-    return raw_text[start_index + len(command_prefix) :].strip()
+    return raw_text[span[1] :].strip()
+
+
+def _split_or_choices(raw_text: str) -> list[str]:
+    command_span = find_normalized_span(raw_text, "быдлик")
+    if command_span is None:
+        return []
+
+    part_start = command_span[1]
+    choices = []
+    while True:
+        separator_span = find_normalized_span(raw_text, " или ", start=part_start)
+        if separator_span is None:
+            choices.append(raw_text[part_start:])
+            break
+        separator_start, separator_end = separator_span
+        choices.append(raw_text[part_start:separator_start])
+        part_start = separator_end
+
+    if not choices[0].strip():
+        return choices[1:]
+    return choices
 
 
 def _extract_target_info(

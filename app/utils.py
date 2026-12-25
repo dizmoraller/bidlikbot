@@ -76,6 +76,33 @@ def normalize_text(text: str) -> str:
     return text
 
 
+def normalize_for_matching(text: str) -> str:
+    """Return a case-insensitive copy with Unicode confusables normalized."""
+    return normalize_text(text.casefold())
+
+
+def find_normalized_span(text: str, substring: str, start: int = 0) -> tuple[int, int] | None:
+    """Find a substring without changing the positions in the original text."""
+    if not substring:
+        return start, start
+
+    normalized_parts = []
+    source_positions = []
+    for index, char in enumerate(text[start:]):
+        normalized_char = normalize_for_matching(char)
+        normalized_parts.append(normalized_char)
+        source_positions.extend([index] * len(normalized_char))
+
+    normalized_start = "".join(normalized_parts).find(normalize_for_matching(substring))
+    if normalized_start == -1:
+        return None
+
+    original_start = source_positions[normalized_start]
+    last_position = normalized_start + len(normalize_for_matching(substring)) - 1
+    original_end = source_positions[last_position] + 1
+    return start + original_start, start + original_end
+
+
 def reply_with_typing(bot: TeleBot, message, text: str) -> None:
     _send_chat_action_safe(bot, message.chat.id)
     time.sleep(random.randint(2, 7))
@@ -94,16 +121,18 @@ def handle_question_templates(
     phrase_chance: float = 0.0,
     phrase_responses: list[str] | None = None,
     reply_func=reply_with_typing,
+    original_text: str | None = None,
 ) -> bool:
     templates = templates or db.get_question_templates()
-    match = match or find_question_match(text, templates)
+    match = match or find_question_match(text, templates, original_text)
     if not match:
         return False
     template, question_tail = match
     selected = select_user(db, chat_id)
     rng = None
     if user_id is not None and ("{number}" in template.response_template or "{percent}" in template.response_template):
-        seed = generate_seed(question_tail, user_id)
+        # Keep seeded numeric answers stable when only the letter case changes.
+        seed = generate_seed(normalize_for_matching(question_tail), user_id)
         rng = random.Random(int(seed))
 
     response = format_question_response(
@@ -119,15 +148,17 @@ def handle_question_templates(
 
 
 def find_question_match(
-    text: str, templates: list[QuestionTemplate]
+    text: str,
+    templates: list[QuestionTemplate],
+    original_text: str | None = None,
 ) -> tuple[QuestionTemplate, str] | None:
+    source_text = text if original_text is None else original_text
     for template in templates:
         keyword = f"быдлик {template.trigger_text}"
-        start_index = text.find(keyword)
-        if start_index == -1:
+        span = find_normalized_span(source_text, keyword)
+        if span is None:
             continue
-        question_tail = text[start_index + len(keyword) :]
-        return template, question_tail
+        return template, source_text[span[1] :]
     return None
 
 

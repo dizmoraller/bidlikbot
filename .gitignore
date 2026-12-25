@@ -2,3 +2,4 @@
 *.db
 data/
 ansible/inventory.yaml
+__pycache__
